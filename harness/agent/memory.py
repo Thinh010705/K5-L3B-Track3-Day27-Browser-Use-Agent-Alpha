@@ -20,6 +20,7 @@ _AMOUNT_LABELED_RE = re.compile(
 )
 _UNLOCK_ACTION_RE = re.compile(r"mở\s*(?:chốt|khóa|khoá)", re.IGNORECASE)
 _WHEEL_ACTION_RE = re.compile(r"bánh số\s*([123])\s*:\s*(tăng|giảm)", re.IGNORECASE)
+_SHELF_DIGIT_RE = re.compile(r"ngăn kệ số\s*[:\-]?\s*(\d)", re.IGNORECASE)
 
 
 def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, bool]:
@@ -415,8 +416,22 @@ def update_memory(
     harness_state = _ensure_harness_state(memory)
     _preserve_prepopulated_stamp(memory, step)
 
-    # 1. Trích dữ kiện bền từ Khay ví (không ghi đè, chống B7)
+    # 1. Trích dữ kiện bền từ Khay ví (không ghi đè, chống B7) & Ngăn thẻ (chữ số ngăn kệ)
     _extract_wallet_facts(memory, text, step)
+    if not _has_active_verified(memory, "shelf_digit"):
+        m_digit = _SHELF_DIGIT_RE.search(text)
+        if m_digit:
+            digit_val = m_digit.group(1)
+            _put_verified(
+                memory,
+                "shelf_digit",
+                digit_val,
+                durability="durable",
+                channel="action_result",
+                step=step,
+                exact_text=m_digit.group(0),
+            )
+            memory["shelf_digit"] = digit_val
 
     # 2. Nâng cấp mã tem theo 2 đường (chống B1, B2) hoặc ghi ứng viên chưa xác thực (chống B8)
     if not _has_active_verified(memory, "selected_stamp"):
