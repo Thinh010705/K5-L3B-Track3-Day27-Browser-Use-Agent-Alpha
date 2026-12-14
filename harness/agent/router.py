@@ -39,6 +39,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
     context_id = _detect_context(refs)
+    shelf_visible = len(img_refs) >= VISUAL_MIN_IMAGES
+    # Các luật nâng bậc (0, 1) xét TRƯỚC luật kệ ảnh: kệ ảnh hiện suốt phòng, nếu xét trước sẽ che mất chống lặp.
     room_log = _current_room_log(ctx, ROOM_CODE.get(context_id or ""))
 
     # Ưu tiên 0 — Đã bấm mở khóa mà phòng chưa qua (mã sai: thường do chọn nhầm sách hoặc đọc nhầm chữ số).
@@ -50,28 +52,29 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     if failed_unlocks >= 1:
         return _route(
             BALANCED_MODEL, "medium", context_id or "muc_luc",
-            use_visual=len(img_refs) >= VISUAL_MIN_IMAGES,  # kệ ảnh còn hiện → giữ thị giác bật, tránh bị ghi "chọn mù"
+            use_visual=shelf_visible,  # kệ ảnh còn hiện → giữ thị giác bật, tránh bị ghi "chọn mù"
             send_image=True,
             subgoal="mở khóa sai — đối chiếu lại Tờ dặn, bìa sách, mã tem và chữ số Ngăn thẻ trước khi thử lại",
             reason=f"đã bấm mở khóa {failed_unlocks} lần trong phòng này mà chưa qua phòng",
         )
 
-    # Ưu tiên 1 — Kệ nhiều ảnh: kênh chữ chỉ có "Ấn bản vị trí k", phải bật công cụ thị giác gemini-decision-1.
-    if len(img_refs) >= VISUAL_MIN_IMAGES:
+    # Ưu tiên 1 — Thất bại liên tiếp, model yếu xin nâng bậc, hoặc lặp lại đúng 1 thao tác (dấu hiệu đi vòng).
+    repeats = _loop_count(room_log)
+    if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested or repeats >= LOOP_REPEATS:
+        return _route(
+            STRONG_MODEL, "low", context_id,
+            use_visual=shelf_visible,  # kệ ảnh còn hiện → giữ thị giác bật, tránh bị ghi "chọn mù"
+            subgoal="gỡ tình huống kẹt: đổi cách làm, không lặp lại thao tác vừa thử",
+            reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}, lặp={repeats}",
+        )
+
+    # Ưu tiên 2 — Kệ nhiều ảnh: kênh chữ chỉ có "Ấn bản vị trí k", phải bật công cụ thị giác gemini-decision-1.
+    if shelf_visible:
         return _route(
             CHEAP_MODEL, "none", context_id or "muc_luc",
             use_visual=True,
             subgoal="đối chiếu kệ ảnh với Tờ dặn bằng công cụ thị giác",
             reason=f"{len(img_refs)} phần tử role=img, chữ không mô tả bìa sách",
-        )
-
-    # Ưu tiên 2 — Thất bại liên tiếp, model yếu xin nâng bậc, hoặc lặp lại đúng 1 thao tác (dấu hiệu đi vòng).
-    repeats = _loop_count(room_log)
-    if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested or repeats >= LOOP_REPEATS:
-        return _route(
-            STRONG_MODEL, "low", context_id,
-            subgoal="gỡ tình huống kẹt: đổi cách làm, không lặp lại thao tác vừa thử",
-            reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}, lặp={repeats}",
         )
 
     # Ưu tiên 2b — Khí Áp: phòng ngắn nhưng phải suy luận quy chế → giữ 1 model cho cả phòng (không đổi qua lại gây ping-pong).
