@@ -12,8 +12,32 @@ INVISIBLE_OPACITY = 0.05
 _ACTIVE_STATUSES = frozenset({"verified_active", "verified"})
 _PROCEED_OTP_BTN_RE = re.compile(r"đã có biên lai|nhập\s*otp|tiếp tục xác thực", re.IGNORECASE)
 _RETRY_PAY_BTN_RE = re.compile(r"thử thanh toán lại", re.IGNORECASE)
+_UNLOCK_LOCK_BTN_RE = re.compile(r"mở\s*chốt", re.IGNORECASE)
+_STAMP_FULL_RE = re.compile(r"^LC-\d{2}$")
 _KHI_AP_CONFIRM_RE = re.compile(r"xác nhận|kích hoạt", re.IGNORECASE)
 _KHI_AP_REGION_RE = re.compile(r"kích hoạt|mở\s*kh[oó]a|mở\s*kho[aá]|trạm điều khiển", re.IGNORECASE)
+
+
+def _has_current_room_stamp_candidate(memory: Mapping[str, Any]) -> bool:
+    """Kiểm tra trong phòng hiện tại đã có ứng viên mã tem `LC-xx` (từ `stamp_candidates`) chưa."""
+    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+    cur_rooms = len(prog.get("rooms_completed") or [])
+    hs = memory.get("_harness")
+    if isinstance(hs, Mapping) and "stamp_candidates" in hs:
+        for c in hs.get("stamp_candidates") or []:
+            if not isinstance(c, Mapping):
+                continue
+            st = str(c.get("stamp") or "").strip()
+            if _STAMP_FULL_RE.match(st) and int(c.get("rooms_done", 0)) == cur_rooms:
+                return True
+        return False
+    uh = memory.get("unverified_hypotheses")
+    if isinstance(uh, list):
+        for entry in uh:
+            if isinstance(entry, Mapping) and entry.get("key") == "selected_stamp":
+                if _STAMP_FULL_RE.match(str(entry.get("value") or "").strip()):
+                    return True
+    return False
 
 
 def _khi_ap_docs_read(memory: Mapping[str, Any]) -> tuple[bool, bool]:
@@ -156,6 +180,11 @@ def security_gate(
         reg_low = act_region.lower()
         if "hủy" in reg_low or "huỷ" in reg_low:
             return {"verdict": "BLOCK", "reason": f"chặn thao tác trong khung hủy ({act_region})"}
+
+    # ------------------------------------------------------------------ Luật Mục Lục: Chặn Mở chốt khi chưa có ứng viên mã tem
+    if act_type == "click_ref" and _UNLOCK_LOCK_BTN_RE.search(act_name):
+        if not _has_current_room_stamp_candidate(memory):
+            return {"verdict": "BLOCK", "reason": "chưa đọc được ứng viên mã tem LC-xx trong phòng hiện tại — chặn mở chốt khóa đồng"}
 
     # ------------------------------------------------------------------ Luật Khí Áp: Chặn xác nhận khi chưa đọc đủ Hồ sơ + Quy chế
     if act_type == "click_ref" and not act_name.startswith("Cất lại:"):
