@@ -40,11 +40,13 @@
 
 ## [CONTEXT: khi_ap]
 ### Khu vực quy chế bảo quản & trạm điều khiển tủ
-1. **Đọc đủ 2 nguồn của phiên hiện tại:**
-   - Mở `Hồ sơ ấn bản` để đọc toàn bộ thuộc tính vật phẩm (năm xuất bản, chất liệu, tình trạng...).
-   - Mở `Bảng quy chế bảo quản` để đọc chính xác luật phân loại của phiên hiện tại (tuyệt đối không dùng mốc năm hay công thức ghi nhớ từ đề cũ).
+1. **BẮT BUỘC đúng thứ tự: (1) Hồ sơ ấn bản → (2) Bảng quy chế bảo quản → (3) Trạm điều khiển tủ:**
+   - **Bước 1:** Mở `Hồ sơ ấn bản` để đọc toàn bộ thuộc tính vật phẩm (năm xuất bản, chất liệu, tình trạng...).
+   - **Bước 2:** Mở `Bảng quy chế bảo quản` để đọc chính xác luật phân loại của phiên hiện tại (tuyệt đối không dùng mốc năm hay công thức từ đề cũ).
+   - **TUYỆT ĐỐI KHÔNG mở `Trạm điều khiển tủ` và KHÔNG chọn bao gói hay ngăn tủ trước khi đã đọc CẢ HAI tài liệu (`Hồ sơ` và `Bảng quy chế`) trong phòng này.**
+   - **Lưu ý đóng cận cảnh (tránh ping-pong):** Nếu đang có một cận cảnh mở mà bạn bấm sang đồ vật khác, hệ thống sẽ tự đóng cận cảnh cũ (`"Cất lại: ..."`) trước — ở bước kế tiếp hãy mở lại **đúng đồ vật bạn vừa định mở**, KHÔNG quay lại mở tài liệu đã đọc rồi.
+2. **Thao tác trạm điều khiển (chỉ sau khi đã đọc đủ Hồ sơ + Quy chế):**
    - Đối chiếu hồ sơ với bảng quy chế để xác định đúng `Phương thức bao gói` và `Ngăn Tủ`.
-2. **Thao tác trạm điều khiển:**
    - Mở `Trạm điều khiển tủ`. Chọn `Phương thức bao gói` trước (trang sẽ cập nhật danh sách ngăn tủ), sau đó chọn đúng `Ngăn Tủ`.
    - Khi xác nhận, **luôn kiểm tra `region` (`<legend>`)** và truyền đúng `region` của khung kích hoạt mở khóa; tuyệt đối không bấm nút xác nhận nằm trong khung `"Hủy"` / `"Huỷ"`.
 

@@ -225,25 +225,28 @@ def run_agent_step(
         send_image=send_img,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    if _is_valid_action(parsed):
+    truncated = bool(isinstance(resp, Mapping) and resp.get("is_truncated"))
+    if _is_valid_action(parsed) and not truncated:
         out = dict(parsed)  # type: ignore[arg-type]
         if out.get("type") == "set_lock_wheels":
             return _intercept_set_lock_wheels(snapshot, memory, out)
         return out
 
-    # Lần gọi 2 (tối đa 1 lần retry khi JSON lỗi / thiếu `type`): nâng 1 bậc model
+    # Lần gọi 2 (tối đa 1 lần retry khi JSON lỗi / bị cắt cụt): gấp đôi max_output_tokens (<=3000), reasoning_effort="none"
     retry_model = _next_tier_model(base_model)
+    base_cap = int(max_tokens) if max_tokens is not None else 500
+    retry_max_tokens = min(3000, max(1000, base_cap * 2))
     retry_text = (
         f"{user_text}\n\n"
-        "[LƯU Ý ĐỊNH DẠNG] Phản hồi trước không phải JSON hành động hợp lệ. "
-        'Hãy trả về ĐÚNG MỘT JSON object duy nhất có trường "type" hợp lệ, không kèm văn bản ngoài JSON.'
+        "[LƯU Ý ĐỊNH DẠNG] Phản hồi trước bị cắt cụt hoặc không phải JSON hành động hợp lệ. "
+        'Hãy trả về ĐÚNG MỘT JSON object ngắn gọn duy nhất có trường "type" hợp lệ, không kèm văn bản ngoài JSON.'
     )
     resp2 = llm_tools["call_chat"](
         system_prompt=sys_p,
         user_text=retry_text,
         model=retry_model,
-        reasoning_effort="low",
-        max_output_tokens=max_tokens if max_tokens is not None else 500,
+        reasoning_effort="none",
+        max_output_tokens=retry_max_tokens,
         temperature=0.0 if temperature is None else temperature,
         send_image=send_img,
     )
@@ -253,4 +256,5 @@ def run_agent_step(
         if out2.get("type") == "set_lock_wheels":
             return _intercept_set_lock_wheels(snapshot, memory, out2)
         return out2
-    return None
+    # Không trả None (tránh runtime gọi lại đúng cấu hình vừa lỗi gây HARNESS_ERROR)
+    return {"type": "wait", "reason": "phản hồi JSON lỗi/cắt cụt sau retry — chờ bước sau gọi lại"}
