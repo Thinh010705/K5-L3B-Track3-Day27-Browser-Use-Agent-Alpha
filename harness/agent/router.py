@@ -1,7 +1,11 @@
 """Mô-đun [4] — Định tuyến 5 model Gemini, cắt khối `SKILL.md` & bật thị giác kệ ảnh (`harness/agent/router.py`)."""
 from __future__ import annotations
 
-from harness.runtime.models_catalog import cheapest_chat_model
+import re
+import unicodedata
+from typing import Any
+
+from harness.runtime.models_catalog import cheapest_chat_model, list_models
 from harness.runtime.types import ModelRoute, Snapshot, StepContext
 
 
@@ -31,23 +35,111 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     refs = snapshot.get("refs") or []
     img_refs = [r for r in refs if r.get("role") == "img"]
     has_alert = bool(snapshot.get("alerts"))
-    has_otp_input = any(r.get("autocomplete") == "one-time-code" for r in refs)
+    has_otp_input = any(str(r.get("autocomplete") or "").casefold() == "one-time-code" for r in refs)
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
+    context_id = _detect_context(refs)
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    # Ưu tiên 1 — Kệ nhiều ảnh: kênh chữ chỉ có "Ấn bản vị trí k", phải bật công cụ thị giác gemini-decision-1.
+    if len(img_refs) >= VISUAL_MIN_IMAGES:
+        return _route(
+            CHEAP_MODEL, "none", context_id or "muc_luc",
+            use_visual=True,
+            subgoal="đối chiếu kệ ảnh với Tờ dặn bằng công cụ thị giác",
+            reason=f"{len(img_refs)} phần tử role=img, chữ không mô tả bìa sách",
+        )
 
+    # Ưu tiên 2 — Thất bại liên tiếp hoặc model yếu xin nâng bậc.
+    if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested:
+        return _route(
+            STRONG_MODEL, "low", context_id,
+            subgoal="gỡ tình huống kẹt sau thất bại liên tiếp",
+            reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}",
+        )
+
+    # Ưu tiên 3 — Bước nhạy cảm: có cảnh báo, ô OTP, biểu mẫu thanh toán, hoặc đang đọc quy chế / hồ sơ.
+    risky = _risky_reason(refs, has_alert, has_otp_input)
+    if risky:
+        return _route(
+            BALANCED_MODEL, "low", context_id,
+            subgoal="bước nhiều ràng buộc hoặc không hoàn tác",
+            reason=risky,
+        )
+
+    # Ưu tiên 4 — Mọi bước khác: model rẻ nhất, không suy nghĩ thêm.
+    return _route(CHEAP_MODEL, "none", context_id, subgoal="đọc nhãn và điều hướng", reason="bước thường")
+
+
+# ---- Bảng bậc model đã chốt (kế hoạch Mục 5.6, D5, D6)
+CHEAP_MODEL = "gemini-2.5-flash-lite"
+BALANCED_MODEL = "gemini-3.5-flash-lite"
+STRONG_MODEL = "gemini-3.8-flash"
+VISUAL_MIN_IMAGES = 4
+ESCALATE_AFTER_FAILURES = 2
+MAX_OUTPUT_TOKENS = 500
+TEMPERATURE = 0.0
+
+# Nhận diện khu vực theo tên đồ vật (nút trong vùng "Căn phòng"); tên khối khớp `## [CONTEXT: ...]` trong SKILL.md.
+CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("thu_ngan", re.compile(r"may thu ngan|khay vi|so giao dich")),
+    ("khi_ap", re.compile(r"tram dieu khien tu|ho so an ban|quy che bao quan")),
+    ("muc_luc", re.compile(r"hop khoa dong|ngan the|to dan|\bden\b")),
+    ("tien_sanh", re.compile(r"tram kiem the")),
+)
+RISKY_NAME = re.compile(r"thanh toan|xac nhan|bien lai|quy che|ho so")
+
+
+def _fold(text: Any) -> str:
+    """Bỏ dấu tiếng Việt + chữ thường, để khớp cả "khoá" lẫn "khóa"."""
+    s = unicodedata.normalize("NFD", str(text or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn").replace("đ", "d").replace("Đ", "D")
+    return re.sub(r"\s+", " ", s).strip().casefold()
+
+
+def _detect_context(refs: list[Any]) -> str | None:
+    props = [_fold(r.get("name")) for r in refs if r.get("role") == "button" and r.get("region") == "Căn phòng"]
+    for ctx_id, pat in CONTEXT_PATTERNS:
+        if any(pat.search(p) for p in props):
+            return ctx_id
+    return None  # không nhận ra → runtime nạp trọn SKILL.md (an toàn, chỉ tốn token hơn)
+
+
+def _risky_reason(refs: list[Any], has_alert: bool, has_otp_input: bool) -> str:
+    if has_alert:
+        return "trang có role=alert"
+    if has_otp_input:
+        return "trang có ô one-time-code (phải bàn giao chủ thẻ)"
+    for r in refs:
+        name = _fold(r.get("name"))
+        if r.get("region") == "Căn phòng" or name.startswith("cat lai"):
+            continue  # đồ vật nền và nút cất cận cảnh không tính là bước nhạy cảm
+        if r.get("role") in ("button", "combobox", "checkbox") and RISKY_NAME.search(name):
+            return f"có điều khiển nhạy cảm «{r.get('name')}» trong vùng «{r.get('region')}»"
+    return ""
+
+
+def _route(
+    model: str,
+    effort: str,
+    context_id: str | None,
+    *,
+    use_visual: bool = False,
+    subgoal: str = "",
+    reason: str = "",
+) -> ModelRoute:
+    if model not in _CHAT_MODELS:
+        model = cheapest_chat_model()  # bảng model đổi → rơi an toàn về model rẻ nhất, không bao giờ dùng model lạ
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
-        "max_output_tokens": None,
-        "temperature": None,
+        "model": model,
+        "reasoning_effort": effort,
+        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "temperature": TEMPERATURE,
         "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
-        "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "use_visual_decision": use_visual,
+        "context_id": context_id,
+        "subgoal": subgoal,
+        "reason": reason,
     }
+
+
+_CHAT_MODELS = frozenset(str(m.get("model_id")) for m in list_models(role_group="chat"))
