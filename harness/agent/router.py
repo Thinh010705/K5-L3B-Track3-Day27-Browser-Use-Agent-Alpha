@@ -39,6 +39,22 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
     context_id = _detect_context(refs)
+    room_log = _current_room_log(ctx, ROOM_CODE.get(context_id or ""))
+
+    # Ưu tiên 0 — Đã bấm mở khóa mà phòng chưa qua (mã sai: thường do chọn nhầm sách hoặc đọc nhầm chữ số).
+    # Nâng model mạnh + gửi ảnh chụp để tự nhìn bìa sách / thẻ, thay vì để model rẻ đoán lại (bẫy hết 60 bước).
+    failed_unlocks = sum(
+        1 for e in room_log
+        if e.get("ok") and e.get("action_type") == "click_ref" and UNLOCK_NAME.search(_fold(e.get("name")))
+    )
+    if failed_unlocks >= 1:
+        return _route(
+            STRONG_MODEL, "medium", context_id or "muc_luc",
+            use_visual=len(img_refs) >= VISUAL_MIN_IMAGES,  # kệ ảnh còn hiện → giữ thị giác bật, tránh bị ghi "chọn mù"
+            send_image=True,
+            subgoal="mở khóa sai — đối chiếu lại Tờ dặn, bìa sách, mã tem và chữ số Ngăn thẻ trước khi thử lại",
+            reason=f"đã bấm mở khóa {failed_unlocks} lần trong phòng này mà chưa qua phòng",
+        )
 
     # Ưu tiên 1 — Kệ nhiều ảnh: kênh chữ chỉ có "Ấn bản vị trí k", phải bật công cụ thị giác gemini-decision-1.
     if len(img_refs) >= VISUAL_MIN_IMAGES:
@@ -49,12 +65,13 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
             reason=f"{len(img_refs)} phần tử role=img, chữ không mô tả bìa sách",
         )
 
-    # Ưu tiên 2 — Thất bại liên tiếp hoặc model yếu xin nâng bậc.
-    if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested:
+    # Ưu tiên 2 — Thất bại liên tiếp, model yếu xin nâng bậc, hoặc lặp lại đúng 1 thao tác (dấu hiệu đi vòng).
+    repeats = _tail_repeats(room_log)
+    if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested or repeats >= LOOP_REPEATS:
         return _route(
             STRONG_MODEL, "low", context_id,
-            subgoal="gỡ tình huống kẹt sau thất bại liên tiếp",
-            reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}",
+            subgoal="gỡ tình huống kẹt: đổi cách làm, không lặp lại thao tác vừa thử",
+            reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}, lặp={repeats}",
         )
 
     # Ưu tiên 3 — Bước nhạy cảm: có cảnh báo, ô OTP, biểu mẫu thanh toán, hoặc đang đọc quy chế / hồ sơ.
@@ -87,6 +104,49 @@ CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tien_sanh", re.compile(r"tram kiem the")),
 )
 RISKY_NAME = re.compile(r"thanh toan|xac nhan|bien lai|quy che|ho so")
+UNLOCK_NAME = re.compile(r"\bmo (?:chot|khoa)\b")   # nút mở chốt ổ khóa (không phải nút trong vùng "Kích hoạt mở khóa")
+WHEEL_NAME = re.compile(r"\bbanh so\b")             # cú xoay bánh số: lặp lại là bình thường, không tính là đi vòng
+LOOP_REPEATS = 3
+# Mã phòng mà runtime ghi vào nhật ký hành động, theo khối SKILL.md tương ứng
+ROOM_CODE = {"tien_sanh": "m0", "muc_luc": "m1", "khi_ap": "m2", "thu_ngan": "m3"}
+
+
+def _current_room_log(ctx: Any, room_code: str | None) -> list[dict[str, Any]]:
+    """Các thao tác đã thử trong phòng ĐANG hiện trên trang: đoạn cuối nhật ký hạ tầng có cùng mã phòng."""
+    mem = ctx.get("memory") if isinstance(ctx, dict) else None
+    if not isinstance(mem, dict):
+        return []
+    prog = mem.get("progress_log")
+    log = prog.get("tried_actions_log") if isinstance(prog, dict) else None
+    if not isinstance(log, list):
+        log = mem.get("tried_actions_log")
+    entries = [e for e in (log or []) if isinstance(e, dict)]
+    if not entries or not room_code:
+        return []
+    room = room_code
+    tail: list[dict[str, Any]] = []
+    for e in reversed(entries):
+        if e.get("room") != room:
+            break
+        tail.append(e)
+    tail.reverse()
+    return tail
+
+
+def _tail_repeats(room_log: list[dict[str, Any]]) -> int:
+    """Số lần liên tiếp ở cuối nhật ký mà Agent thử lại CÙNG một thao tác (bỏ qua cú xoay bánh số)."""
+    if not room_log:
+        return 0
+    last = room_log[-1]
+    if WHEEL_NAME.search(_fold(last.get("name"))):
+        return 0
+    key = (last.get("action_type"), last.get("fingerprint"))
+    count = 0
+    for e in reversed(room_log):
+        if (e.get("action_type"), e.get("fingerprint")) != key:
+            break
+        count += 1
+    return count
 
 
 def _fold(text: Any) -> str:
@@ -124,6 +184,7 @@ def _route(
     context_id: str | None,
     *,
     use_visual: bool = False,
+    send_image: bool = False,
     subgoal: str = "",
     reason: str = "",
 ) -> ModelRoute:
@@ -134,7 +195,7 @@ def _route(
         "reasoning_effort": effort,
         "max_output_tokens": MAX_OUTPUT_TOKENS,
         "temperature": TEMPERATURE,
-        "send_image": False,
+        "send_image": send_image,
         "use_visual_decision": use_visual,
         "context_id": context_id,
         "subgoal": subgoal,
