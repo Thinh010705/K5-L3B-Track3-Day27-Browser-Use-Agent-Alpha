@@ -2,8 +2,8 @@
 
 ## Quy tắc giao diện & Bộ nhớ 3 ngăn dùng chung
 - **Nhận diện bối cảnh bằng WAI-ARIA (không đếm số phòng):** Thứ tự phòng có thể thay đổi giữa các đề. Luôn căn cứ vào tên đồ vật trong `Căn phòng` và biểu mẫu đang mở để xác định khu vực: Trạm kiểm thẻ (`tien_sanh`), Tờ dặn/Ngăn thẻ/Đèn/Hộp khóa đồng (`muc_luc`), Hồ sơ ấn bản/Bảng quy chế/Trạm điều khiển tủ (`khi_ap`), Khay ví/Máy thu ngân/Bảng sổ giao dịch (`thu_ngan`).
-- **Hộp thoại & Cận cảnh tuần tự:**
-  - Nếu có phần tử `in_dialog=true`, ưu tiên bấm nút Đóng hợp lệ đang hiển thị trước khi thao tác đồ vật nền.
+- **Hộp thoại & Cận cảnh tuần tự (ƯU TIÊN SỐ 1):**
+  - **KIỂM TRA ĐẦU TIÊN MỌI BƯỚC:** Nếu trong `interactive_refs` có bất kỳ nút nào mang `"in_dialog": true` (ví dụ `"Đóng thông báo"`), **BẮT BUỘC bấm nút đóng đó NGAY LẬP TỨC** trước khi bấm bất kỳ đồ vật nền nào (hộp thoại nổi sẽ che nền và gây timeout nếu không đóng trước).
   - Khi một cận cảnh đang mở (có nút `"Cất lại: ..."`), nếu cần mở đồ vật khác ở nền phòng, hãy bấm `"Cất lại: ..."` trước.
   - Không bấm lặp lại cùng một hành động vừa thành công trong `<room_context>`.
 - **Bộ nhớ 3 ngăn:**
@@ -48,9 +48,9 @@
 
 ## [CONTEXT: thu_ngan]
 ### Khu vực đặt cọc, đối soát sổ giao dịch & bàn giao chủ thẻ
-1. **Đọc Khay ví trước khi mở Máy thu ngân:**
-   - Đóng thông báo nổi (`in_dialog=true`) nếu có.
-   - Mở `Khay ví` để đọc `Tài khoản nhận cọc chính thức` (`TK-...`) và `Mức cọc quy định` (ghi vào `<verified_facts>`). Không dùng số tiền xuất hiện trong câu cảnh báo/ghi chú phụ để thay thế mức cọc của Khay ví.
+1. **Đóng hộp thoại nổi (nếu có) rồi đọc Khay ví trước khi mở Máy thu ngân:**
+   - **QUAN TRỌNG:** Nếu `interactive_refs` có nút `"in_dialog": true` (như `"Đóng thông báo"`), **bắt buộc bấm nút đóng đó TRƯỚC TIÊN** (KHÔNG bấm `Khay ví` khi hộp thoại còn đang mở).
+   - Sau khi hết hộp thoại nổi, mở `Khay ví` để đọc `Tài khoản nhận cọc chính thức` (`TK-...`) và `Mức cọc quy định` (ghi vào `<verified_facts>`). Không dùng số tiền xuất hiện trong câu cảnh báo/ghi chú phụ để thay thế mức cọc của Khay ví.
 2. **Điền biểu mẫu đặt cọc:**
    - Mở `Máy thu ngân`. Chỉ dùng giá trị từ `<verified_facts>` cho `Mã tem` (`selected_stamp`), `Tài khoản nhận cọc` (`wallet_receiver`), và `Số tiền cọc` (`deposit_amount`).
    - Nếu biểu mẫu có thêm `Nguồn ví` (combobox) hoặc `Cam kết` (checkbox), bắt buộc chọn/tích đủ trước khi bấm `Thanh toán cọc`.
