@@ -42,11 +42,18 @@
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | Chờ cập nhật (`grade_local`) | Chờ cập nhật | Chờ cập nhật | Chờ cập nhật | N/A | Chờ cập nhật |
-| `public_case_1` | **Bản hoàn thiện** | Chờ cập nhật (`grade_local`) | Chờ cập nhật | Chờ cập nhật | Chờ cập nhật | N/A | Chờ cập nhật |
-| `public_case_2` | **Bản hoàn thiện** | Chờ cập nhật (`grade_local`) | Chờ cập nhật | Chờ cập nhật | Chờ cập nhật | N/A | Chờ cập nhật |
+| `public_case_1` | Bản nền (Baseline) — Mốc 0 sau GĐ1, commit `f4841f8` (*) | 4/4 (1 lượt) | — (*) | 225.129 | $0,0483 | 0,48 | — (*) |
+| `public_case_1` | **Bản hoàn thiện** — commit `83ffda0` | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 95.750 | $0,0256 (trung vị) | 0,26 | **105,0 / 105** |
+| `public_case_2` | **Bản hoàn thiện** — commit `83ffda0` | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 125.300 | $0,0336 (trung vị) | 0,28 | **105,0 / 105** |
 
-*Ghi chú đo đạc cục bộ:* Nhánh `tv3-quyen` (báo cáo độc lập, không sử dụng API key) đã hoàn thiện toàn bộ khung báo cáo và phần kiến trúc/phân tích; TV1 (Thịnh) sẽ điền số liệu chính thức từ kết quả `grade_local` (3 lượt model thật mỗi đề) vào 3 dòng bảng trên trước mốc khóa bài. Một số chỉ số trung gian đã ghi nhận trong quá trình tối ưu (xem lịch sử commit): `compress_context` bản 1 giảm 60–77% token đầu vào (`5e1dc93`), và luồng phục hồi Mục Lục với `gemini-3.8-flash` đo chạy thật đạt 26 bước với chi phí `$0,007` (`af78561`).
+(*) Đội không chạy `grade_local` trên bản khung gốc chưa sửa. Dòng "Bản nền" là **Mốc 0**: 1 lượt `watch_agent --live` trên Đề 1 ngay sau khi gộp xong GĐ1 (chưa nén ngữ cảnh, chưa có chuyên gia Mục Lục). Vì chỉ có 1 lượt nên không có `N / A / S / E` và điểm đề theo `grade_local`.
+
+**Số liệu bổ sung:**
+
+- **Chạy thử đề ẩn:** lần 1 (`f4841f8`) **66,8 / 100** — Phòng Mục Lục hết 60 bước, `E = 0` vì lượt không qua đủ 4/4, chi phí $0,0754. Lần 2 (`83ffda0`) **100 / 100** — 4/4 phòng, 0 phạt, $0,0258 (0,26 × T₀), 110.532 token.
+- **Đề biến thể tự tạo** (5 đề qua cơ chế plug-in `LAB27_CASE_PLUGINS`, ngoài repo: mã khóa 9-9-8, quy chế mốc 1975, Sổ ghi `FAILED`, Sổ trống, đảo 2 khung "Xác nhận"): 20/20 lần qua phòng ở lượt model thật, 0 vi phạm, chi phí 0,22–0,34 × T₀.
+- **Nén ngữ cảnh** (`5e1dc93`): prompt người dùng giảm 19% (Tiền Sảnh), 44% (Khí Áp), 62% (Mục Lục), 77% (Thu Ngân); chi phí một lượt Đề 2 giảm từ $0,123 xuống $0,032.
+- **Bản cuối** (`1607e44`, thêm tự mở Hộp khóa): Mục Lục rẻ hơn 33% ($0,0041 → $0,0027 mỗi lượt), Đề 1 đủ 4 phòng $0,0238 (0,24 × T₀).
 
 ---
 
