@@ -25,16 +25,18 @@
 
 ## [CONTEXT: muc_luc]
 ### Khu vực kệ ấn bản & ổ khóa xác nhận
-1. **Thu thập manh mối ngắn nhất:**
+1. **Thu thập ĐỦ 2 manh mối trước khi mở Hộp khóa đồng:**
    - Mở `Tờ dặn` để đọc mô tả ấn bản cần tìm.
-   - Mở `Ngăn thẻ` (nếu chưa thấy số, bấm nút kéo ngăn thẻ ra) để lấy chữ số ngăn kệ (chữ số đầu tiên của mã 3 số).
+   - **Kiểm tra `<verified_facts>` xem đã có `shelf_digit` chưa:** Nếu CHƯA có `shelf_digit`, **BẮT BUỘC** mở `Ngăn thẻ` và bấm nút `"Kéo ngăn thẻ..."` cho đến khi thấy `Ngăn kệ số: X` (lưu thành `shelf_digit`). **TUYỆT ĐỐI KHÔNG tự đoán chữ số đầu là `0` và KHÔNG mở `Hộp khóa đồng` khi chưa có `shelf_digit`!**
    - Cất cận cảnh đang mở, sau đó bật `Đèn` để làm lộ giá trưng bày 6 ấn bản (`role="img"`).
 2. **Thị giác kệ ảnh (Bắt buộc):**
    - Khi thấy kệ nhiều ảnh (`use_visual_decision=true`) và chưa có `vision_shelf_result`, **bắt buộc gọi `{"type": "visual_triage_shelf", "query": "<mô tả đọc từ Tờ dặn>"}`**. Tuyệt đối không chọn mù vị trí trên kệ.
    - Sau khi `<route_and_tools>` trả về `vision_shelf_result: SLOT_k`, bấm nút rút/chọn đúng vị trí `k` để mở cận cảnh sách và đọc 2 chữ số mã tem (`LC-xx`). Mã tem lúc này vẫn là giả thuyết chưa xác thực cho tới khi mở khóa thành công.
-3. **Mở hộp khóa đồng:**
-   - Mở `Hộp khóa đồng`, ghép mã 3 chữ số = `[chữ số ngăn kệ] + [2 chữ số mã tem]` rồi gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>"}`.
-   - `set_lock_wheels` chỉ xoay các bánh số; ngay khi 3 bánh số khớp mã đích (`brass_lock_wheels_current`), **bắt buộc bấm nút `"Mở chốt khóa đồng"`** để hoàn tất mở khóa. Không đoán mò lặp lại nhiều lần.
+3. **Mở hộp khóa đồng (CHỈ làm khi đã có CẢ `shelf_digit` LẪN mã tem `LC-xx`):**
+   - Nếu trong `<verified_facts>` chưa có `shelf_digit`, phải đóng cận cảnh và mở `Ngăn thẻ` lấy `shelf_digit` trước!
+   - Mở `Hộp khóa đồng` TRƯỚC; **chỉ gọi `{"type": "set_lock_wheels", "code": "<3 chữ số>"}` SAU KHI đã mở `Hộp khóa đồng` và thấy nút `"Bánh số 1: tăng"`** (không gọi `set_lock_wheels` khi chưa mở hộp khóa). Mã 3 chữ số = `[shelf_digit] + [2 chữ số mã tem]`.
+   - Sau khi mở khóa: nếu thất bại lần 1, **đóng `Hộp khóa đồng`, đọc lại `Ngăn thẻ` kiểm tra `shelf_digit`, mở xem cận cảnh các ấn bản khác trên kệ đối chiếu kỹ với `Tờ dặn`** rồi mới mở `Hộp khóa đồng` thử lần 2.
+   - **TUYỆT ĐỐI KHÔNG thử mở khóa lần thứ 3** (mở sai từ lần thứ 3 bị phạt −1 và mất thưởng +5). Không tự bấm xoay bánh số lặp lại vô ích.
 
 ## [CONTEXT: khi_ap]
 ### Khu vực quy chế bảo quản & trạm điều khiển tủ
