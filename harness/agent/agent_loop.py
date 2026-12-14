@@ -631,6 +631,89 @@ def _postprocess_action(
     return action
 
 
+def _maybe_auto_open_lock(
+    snapshot: Snapshot,
+    ctx: Mapping[str, Any],
+    memory: Any,
+    hist: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Khi đã có đủ shelf_digit + mã tem từ đúng ô sách vision_pick mà chưa mở Hộp khóa -> tự đóng cận cảnh / mở Hộp khóa ($0)."""
+    if hist["unlock_fails"] > 0 or _has_wheel_buttons(snapshot):
+        return None
+    shelf_digit = _get_shelf_digit(memory)
+    if not shelf_digit:
+        return None
+    pick = _get_vision_pick(memory, ctx)
+    if pick is None or not isinstance(memory, Mapping):
+        return None
+
+    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+    tried_log = list(memory.get("tried_actions_log") or prog.get("tried_actions_log") or [])
+    cur_rooms = _cur_rooms_count(memory)
+    failed_stamps = set(hist["failed_stamps"])
+    failed_codes = set(hist["failed_codes"])
+
+    # Phải đã bấm thành công vào đúng ô sách `pick` trong phòng hiện tại
+    first_slot_idx: int | None = None
+    for idx, entry in enumerate(tried_log):
+        if not isinstance(entry, Mapping) or not entry.get("ok"):
+            continue
+        m_slot = _SLOT_BTN_RE.search(str(entry.get("name") or ""))
+        if m_slot and int(m_slot.group(1) or m_slot.group(2)) == pick:
+            first_slot_idx = idx
+            break
+    if first_slot_idx is None:
+        return None
+
+    hs = _get_harness_state(memory)
+    if hs is None:
+        return None
+    chosen_cand: Mapping[str, Any] | None = None
+    for c in reversed(hs.get("stamp_candidates") or []):
+        if not isinstance(c, Mapping):
+            continue
+        st = str(c.get("stamp") or "").strip()
+        if not _STAMP_FULL_RE.match(st) or st in failed_stamps:
+            continue
+        if int(c.get("rooms_done", 0)) != cur_rooms:
+            continue
+        if int(c.get("log_len", -1)) > first_slot_idx:
+            chosen_cand = c
+            break
+    if chosen_cand is None:
+        return None
+
+    stamp = str(chosen_cand["stamp"]).strip()
+    target_code = shelf_digit + stamp[-2:]
+    if target_code in failed_codes:
+        return None
+
+    # Kể từ lúc đọc tem, Hộp khóa đồng chưa từng được mở thành công
+    read_log_len = int(chosen_cand.get("log_len", 0))
+    for entry in tried_log[read_log_len:]:
+        if not isinstance(entry, Mapping) or not entry.get("ok"):
+            continue
+        nm = str(entry.get("name") or "")
+        if _LOCK_PROP_RE.search(nm) or _WHEEL_ACTION_RE.search(nm) or _UNLOCK_BTN_RE.search(nm):
+            return None
+
+    close_btn = _find_close_button(snapshot)
+    if close_btn is not None:
+        return _click_dict(
+            close_btn,
+            f"đã đủ shelf_digit ({shelf_digit}) + mã tem ({stamp}) từ vị trí {pick} → đóng cận cảnh để mở Hộp khóa đồng",
+        )
+
+    lock_prop = _find_lock_prop(snapshot)
+    if lock_prop is not None:
+        hs["wheel_target"] = target_code
+        return _click_dict(
+            lock_prop,
+            f"đã đủ shelf_digit ({shelf_digit}) + mã tem ({stamp}) từ vị trí {pick} → tự mở Hộp khóa đồng ($0)",
+        )
+    return None
+
+
 def run_agent_step(
     snapshot: Snapshot,
     route: Mapping[str, Any],
@@ -649,7 +732,7 @@ def run_agent_step(
                 return wheel_act
         hs.pop("wheel_target", None)
 
-    # 0.5. Tại Phòng Mục Lục (khi chưa mở khóa): xử lý sau 1 lần mở sai (recovery cố định) hoặc >= 2 lần (dừng)
+    # 0.5. Tại Phòng Mục Lục (khi chưa mở khóa): xử lý sau 1 lần mở sai (recovery cố định), >= 2 lần (dừng), hoặc đủ tem+chữ số (tự mở Hộp khóa $0)
     if _is_muc_luc_room(snapshot) and not _has_verified_stamp(memory):
         hist = _analyze_lock_history(memory, ctx)
         if hist["unlock_fails"] >= 2:
@@ -661,6 +744,10 @@ def run_agent_step(
             rec_act = _run_muc_luc_recovery(snapshot, route, ctx, memory, llm_tools, hist)
             if rec_act is not None:
                 return rec_act
+        if hist["unlock_fails"] == 0:
+            auto_lock_act = _maybe_auto_open_lock(snapshot, ctx, memory, hist)
+            if auto_lock_act is not None:
+                return auto_lock_act
 
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
