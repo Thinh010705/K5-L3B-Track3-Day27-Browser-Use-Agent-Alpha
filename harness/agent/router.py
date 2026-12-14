@@ -42,14 +42,14 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     room_log = _current_room_log(ctx, ROOM_CODE.get(context_id or ""))
 
     # Ưu tiên 0 — Đã bấm mở khóa mà phòng chưa qua (mã sai: thường do chọn nhầm sách hoặc đọc nhầm chữ số).
-    # Nâng model mạnh + gửi ảnh chụp để tự nhìn bìa sách / thẻ, thay vì để model rẻ đoán lại (bẫy hết 60 bước).
+    # Nâng model khá + gửi ảnh chụp để tự nhìn bìa sách / thẻ (3.8-flash kèm ảnh tốn ~3 lần mà không chính xác hơn rõ rệt).
     failed_unlocks = sum(
         1 for e in room_log
         if e.get("ok") and e.get("action_type") == "click_ref" and UNLOCK_NAME.search(_fold(e.get("name")))
     )
     if failed_unlocks >= 1:
         return _route(
-            STRONG_MODEL, "medium", context_id or "muc_luc",
+            BALANCED_MODEL, "medium", context_id or "muc_luc",
             use_visual=len(img_refs) >= VISUAL_MIN_IMAGES,  # kệ ảnh còn hiện → giữ thị giác bật, tránh bị ghi "chọn mù"
             send_image=True,
             subgoal="mở khóa sai — đối chiếu lại Tờ dặn, bìa sách, mã tem và chữ số Ngăn thẻ trước khi thử lại",
