@@ -13,31 +13,73 @@ _ACTIVE_STATUSES = frozenset({"verified_active", "verified"})
 _PROCEED_OTP_BTN_RE = re.compile(r"đã có biên lai|nhập\s*otp|tiếp tục xác thực", re.IGNORECASE)
 _RETRY_PAY_BTN_RE = re.compile(r"thử thanh toán lại", re.IGNORECASE)
 _UNLOCK_LOCK_BTN_RE = re.compile(r"mở\s*chốt", re.IGNORECASE)
+_WHEEL_ACTION_RE = re.compile(r"bánh số\s*([123])\s*:\s*(tăng|giảm)", re.IGNORECASE)
 _STAMP_FULL_RE = re.compile(r"^LC-\d{2}$")
 _KHI_AP_CONFIRM_RE = re.compile(r"xác nhận|kích hoạt", re.IGNORECASE)
 _KHI_AP_REGION_RE = re.compile(r"kích hoạt|mở\s*kh[oó]a|mở\s*kho[aá]|trạm điều khiển", re.IGNORECASE)
 
 
-def _has_current_room_stamp_candidate(memory: Mapping[str, Any]) -> bool:
-    """Kiểm tra trong phòng hiện tại đã có ứng viên mã tem `LC-xx` (từ `stamp_candidates`) chưa."""
+def _current_room_stamp_candidates(memory: Mapping[str, Any]) -> list[str]:
     prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
     cur_rooms = len(prog.get("rooms_completed") or [])
+    out: list[str] = []
     hs = memory.get("_harness")
     if isinstance(hs, Mapping) and "stamp_candidates" in hs:
         for c in hs.get("stamp_candidates") or []:
             if not isinstance(c, Mapping):
                 continue
             st = str(c.get("stamp") or "").strip()
-            if _STAMP_FULL_RE.match(st) and int(c.get("rooms_done", 0)) == cur_rooms:
-                return True
-        return False
+            if _STAMP_FULL_RE.match(st) and int(c.get("rooms_done", 0)) == cur_rooms and st not in out:
+                out.append(st)
+        return out
     uh = memory.get("unverified_hypotheses")
     if isinstance(uh, list):
         for entry in uh:
             if isinstance(entry, Mapping) and entry.get("key") == "selected_stamp":
-                if _STAMP_FULL_RE.match(str(entry.get("value") or "").strip()):
-                    return True
-    return False
+                st = str(entry.get("value") or "").strip()
+                if _STAMP_FULL_RE.match(st) and st not in out:
+                    out.append(st)
+    return out
+
+
+def _lock_attempt_status(memory: Mapping[str, Any]) -> tuple[int, set[str], set[str], str, str, bool]:
+    """Trả `(unlock_fails, failed_codes, failed_stamps, cur_code, cur_stamp, has_wheel_moves)`."""
+    wheels = {1: 0, 2: 0, 3: 0}
+    failed_codes: set[str] = set()
+    failed_stamps: set[str] = set()
+    unlock_fails = 0
+    has_wheel_moves = False
+
+    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+    tried_log = memory.get("tried_actions_log") or prog.get("tried_actions_log") or []
+    for entry in tried_log:
+        if not isinstance(entry, Mapping) or not entry.get("ok"):
+            continue
+        name = str(entry.get("name") or "")
+        m_w = _WHEEL_ACTION_RE.search(name)
+        if m_w:
+            idx = int(m_w.group(1))
+            delta = 1 if m_w.group(2).lower() == "tăng" else -1
+            wheels[idx] = (wheels[idx] + delta) % 10
+            has_wheel_moves = True
+        elif _UNLOCK_LOCK_BTN_RE.search(name):
+            unlock_fails += 1
+            failed_codes.add(f"{wheels[1]}{wheels[2]}{wheels[3]}")
+            failed_stamps.add(f"LC-{wheels[2]}{wheels[3]}")
+
+    cur_rooms = len(prog.get("rooms_completed") or [])
+    hs = memory.get("_harness")
+    if isinstance(hs, Mapping) and (hs.get("failed_rooms_done") in (None, cur_rooms)):
+        for st in hs.get("failed_stamps") or []:
+            if isinstance(st, str) and st:
+                failed_stamps.add(st)
+        for cd in hs.get("failed_codes") or []:
+            if isinstance(cd, str) and cd:
+                failed_codes.add(cd)
+
+    cur_code = f"{wheels[1]}{wheels[2]}{wheels[3]}"
+    cur_stamp = f"LC-{wheels[2]}{wheels[3]}"
+    return unlock_fails, failed_codes, failed_stamps, cur_code, cur_stamp, has_wheel_moves
 
 
 def _khi_ap_docs_read(memory: Mapping[str, Any]) -> tuple[bool, bool]:
@@ -181,10 +223,18 @@ def security_gate(
         if "hủy" in reg_low or "huỷ" in reg_low:
             return {"verdict": "BLOCK", "reason": f"chặn thao tác trong khung hủy ({act_region})"}
 
-    # ------------------------------------------------------------------ Luật Mục Lục: Chặn Mở chốt khi chưa có ứng viên mã tem
+    # ------------------------------------------------------------------ Luật Mục Lục: Chặn Mở chốt khi chưa có tem / lặp mã sai / lần 3
     if act_type == "click_ref" and _UNLOCK_LOCK_BTN_RE.search(act_name):
-        if not _has_current_room_stamp_candidate(memory):
+        cands = _current_room_stamp_candidates(memory)
+        if not cands:
             return {"verdict": "BLOCK", "reason": "chưa đọc được ứng viên mã tem LC-xx trong phòng hiện tại — chặn mở chốt khóa đồng"}
+        unlock_fails, failed_codes, failed_stamps, cur_code, cur_stamp, has_wheel_moves = _lock_attempt_status(memory)
+        if unlock_fails >= 2:
+            return {"verdict": "BLOCK", "reason": "đã mở chốt thất bại 2 lần — chặn lần thứ 3 để tránh phạt -1"}
+        if has_wheel_moves and (cur_code in failed_codes or cur_stamp in failed_stamps):
+            return {"verdict": "BLOCK", "reason": f"chặn thử lại mã khóa/tem đã thất bại ({cur_code} / {cur_stamp})"}
+        if failed_stamps and all(c in failed_stamps for c in cands):
+            return {"verdict": "BLOCK", "reason": "mọi mã tem ứng viên đã thử sai — cần đọc mã tem từ ấn bản khác trước khi mở chốt"}
 
     # ------------------------------------------------------------------ Luật Khí Áp: Chặn xác nhận khi chưa đọc đủ Hồ sơ + Quy chế
     if act_type == "click_ref" and not act_name.startswith("Cất lại:"):
