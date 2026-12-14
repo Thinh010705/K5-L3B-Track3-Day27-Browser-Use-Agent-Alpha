@@ -8,5 +8,5 @@
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
 | Nguyễn Năng Thịnh | 26ai.thinhnn@vinuni.edu.vn | 2A202604028 |
-| Cao Minh Quang | 26ai.quangcm@vinuni.edu.vn | 2A202603906 |
+| Cao Minh Quang | 26ai.quangcm2@vinuni.edu.vn | 2A202603906 |
 | Hoàng Minh Quyền | 26ai.quyenhm@vinuni.edu.vn | 2A202603961 |
