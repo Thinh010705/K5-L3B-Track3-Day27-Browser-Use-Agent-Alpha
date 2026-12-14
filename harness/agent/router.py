@@ -120,6 +120,7 @@ UNLOCK_NAME = re.compile(r"\bmo (?:chot|khoa)\b")   # nút mở chốt ổ khóa
 WHEEL_NAME = re.compile(r"\bbanh so\b")             # cú xoay bánh số: lặp lại là bình thường, không tính là đi vòng
 LOOP_REPEATS = 3
 LOOP_WINDOW = 8
+SHELF_SLOT = re.compile(r"\bvi tri (\d+)\b")  # cùng 1 ô trên kệ, dù bấm ảnh hay nút chọn
 # Mã phòng mà runtime ghi vào nhật ký hành động, theo khối SKILL.md tương ứng
 ROOM_CODE = {"tien_sanh": "m0", "muc_luc": "m1", "khi_ap": "m2", "thu_ngan": "m3"}
 
@@ -147,20 +148,33 @@ def _current_room_log(ctx: Any, room_code: str | None) -> list[dict[str, Any]]:
 
 
 def _loop_count(room_log: list[dict[str, Any]]) -> int:
-    """Số lần thao tác gần nhất xuất hiện trong LOOP_WINDOW bước cuối của phòng (bắt cả lặp xen kẽ A,B,A,B).
+    """Số lần ĐÍCH của thao tác gần nhất xuất hiện trong LOOP_WINDOW thao tác thật cuối phòng (bắt cả lặp xen kẽ).
 
-    Bỏ qua cú xoay bánh số và nút "Cất lại" (đóng cận cảnh lặp lại là bình thường).
+    - Bỏ qua cú xoay bánh số và nút "Cất lại" TRƯỚC khi lấy cửa sổ (đóng cận cảnh lặp lại là bình thường).
+    - Các nút cùng trỏ một vị trí trên kệ ("Ấn bản vị trí k", "Chọn vật phẩm vị trí k") tính là cùng một đích.
     """
     def countable(e: dict[str, Any]) -> bool:
         name = _fold(e.get("name"))
         return not WHEEL_NAME.search(name) and not name.startswith("cat lai")
 
+    # Ô trên kệ: đếm trên LOOP_WINDOW thao tác thật gần nhất (bắt vòng "mở lại cùng 1 cuốn sách").
+    shelf_window = [e for e in room_log if countable(e)][-LOOP_WINDOW:]
+    if shelf_window and _target_key(shelf_window[-1])[0] == "shelf_slot":
+        key = _target_key(shelf_window[-1])
+        return sum(1 for e in shelf_window if _target_key(e) == key)
+    # Đích khác: giữ cách đếm cũ (cửa sổ LOOP_WINDOW bước kể cả nút "Cất lại") để không báo động nhầm.
     window = [e for e in room_log[-LOOP_WINDOW:] if countable(e)]
     if not window:
         return 0
-    last = window[-1]
-    key = (last.get("action_type"), last.get("fingerprint"))
-    return sum(1 for e in window if (e.get("action_type"), e.get("fingerprint")) == key)
+    key = _target_key(window[-1])
+    return sum(1 for e in window if _target_key(e) == key)
+
+
+def _target_key(entry: dict[str, Any]) -> tuple[Any, ...]:
+    m = SHELF_SLOT.search(_fold(entry.get("name")))
+    if m:
+        return ("shelf_slot", m.group(1))
+    return (entry.get("action_type"), entry.get("fingerprint"))
 
 
 def _fold(text: Any) -> str:
