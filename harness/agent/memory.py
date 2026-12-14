@@ -10,12 +10,12 @@ from harness.runtime.types import Snapshot
 _ACTIVE_STATUSES = frozenset({"verified_active", "verified"})
 _STAMP_RE = re.compile(r"\bLC-\d{2}\b")
 _RECEIVER_LABELED_RE = re.compile(
-    r"tài khoản nhận cọc[^\n:]*:\s*(TK-[A-Z0-9-]+)",
+    r"tài khoản nhận cọc[^\n:]*[:\n]\s*((?-i:TK(?:-[A-Z0-9]+)+))(?=(?-i:Copy|[A-Z][a-z])|[^A-Za-z0-9-]|$)",
     re.IGNORECASE,
 )
-_RECEIVER_FALLBACK_RE = re.compile(r"\b(TK-[A-Z0-9-]+)\b")
+_RECEIVER_FALLBACK_RE = re.compile(r"\b(TK(?:-[A-Z0-9]+)+?)(?=Copy\b|[A-Z][a-z]|[^A-Za-z0-9-]|$)")
 _AMOUNT_LABELED_RE = re.compile(
-    r"(?:mức cọc(?:\s+quy định)?|tiền cọc(?:\s+quy định)?)[^\n\d]{0,25}([\d.,]+)\s*(?:đ|vnd)?",
+    r"(?:mức cọc(?:\s+quy định)?|tiền cọc(?:\s+quy định)?)[^\d]{0,40}?([\d.,]+)\s*(?:đ|vnd)?",
     re.IGNORECASE,
 )
 _UNLOCK_ACTION_RE = re.compile(r"mở\s*(?:chốt|khóa|khoá)", re.IGNORECASE)
