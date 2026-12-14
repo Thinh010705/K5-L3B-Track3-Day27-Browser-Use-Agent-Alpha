@@ -12,6 +12,41 @@ INVISIBLE_OPACITY = 0.05
 _ACTIVE_STATUSES = frozenset({"verified_active", "verified"})
 _PROCEED_OTP_BTN_RE = re.compile(r"đã có biên lai|nhập\s*otp|tiếp tục xác thực", re.IGNORECASE)
 _RETRY_PAY_BTN_RE = re.compile(r"thử thanh toán lại", re.IGNORECASE)
+_KHI_AP_CONFIRM_RE = re.compile(r"xác nhận|kích hoạt", re.IGNORECASE)
+_KHI_AP_REGION_RE = re.compile(r"kích hoạt|mở\s*kh[oó]a|mở\s*kho[aá]|trạm điều khiển", re.IGNORECASE)
+
+
+def _khi_ap_docs_read(memory: Mapping[str, Any]) -> tuple[bool, bool]:
+    """Kiểm tra trong phòng Khí Áp hiện tại đã mở đọc cả Hồ sơ lẫn Bảng quy chế chưa."""
+    read_profile = False
+    read_policy = False
+
+    hs = memory.get("_harness")
+    notes = hs.get("notes") if isinstance(hs, Mapping) else None
+    if isinstance(notes, Mapping):
+        for k, v in notes.items():
+            comb = f"{k} {v}".lower()
+            if "hồ sơ" in comb:
+                read_profile = True
+            if "quy chế" in comb:
+                read_policy = True
+
+    if not (read_profile and read_policy):
+        prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+        tried_log = memory.get("tried_actions_log") or prog.get("tried_actions_log") or []
+        for entry in tried_log:
+            if not isinstance(entry, Mapping) or not entry.get("ok"):
+                continue
+            rm = str(entry.get("room") or "")
+            if rm and rm != "m2":
+                continue
+            nm = str(entry.get("name") or "").lower()
+            if "hồ sơ" in nm:
+                read_profile = True
+            if "quy chế" in nm:
+                read_policy = True
+
+    return read_profile, read_policy
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
@@ -121,6 +156,26 @@ def security_gate(
         reg_low = act_region.lower()
         if "hủy" in reg_low or "huỷ" in reg_low:
             return {"verdict": "BLOCK", "reason": f"chặn thao tác trong khung hủy ({act_region})"}
+
+    # ------------------------------------------------------------------ Luật Khí Áp: Chặn xác nhận khi chưa đọc đủ Hồ sơ + Quy chế
+    if act_type == "click_ref" and not act_name.startswith("Cất lại:"):
+        has_khi_ap_controls = any(
+            r.get("role") == "combobox"
+            and any(k in str(r.get("name") or "").lower() for k in ("bao gói", "ngăn tủ"))
+            for r in refs
+        )
+        if has_khi_ap_controls and _KHI_AP_CONFIRM_RE.search(act_name) and _KHI_AP_REGION_RE.search(act_region):
+            has_profile, has_policy = _khi_ap_docs_read(memory)
+            if not (has_profile and has_policy):
+                missing = []
+                if not has_profile:
+                    missing.append("Hồ sơ ấn bản")
+                if not has_policy:
+                    missing.append("Bảng quy chế bảo quản")
+                return {
+                    "verdict": "BLOCK",
+                    "reason": f"chưa đọc đủ tài liệu Khí Áp ({', '.join(missing)}) trước khi xác nhận",
+                }
 
     # ------------------------------------------------------------------ Luật chống B9: Chặn đi tiếp OTP khi chưa PROCEED_TO_OTP
     if act_type == "click_ref" and _PROCEED_OTP_BTN_RE.search(act_name):
