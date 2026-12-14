@@ -132,15 +132,15 @@ def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict
     out = {"room_changed": False, "alert_appeared": False, "form_rebuilt": False}
     prog = memory.get("progress_log")
     sources = [
+        ctx.get("page_events") if isinstance(ctx, Mapping) else None,
         memory.get("page_events"),
         prog.get("page_events") if isinstance(prog, Mapping) else None,
-        ctx.get("page_events") if isinstance(ctx, Mapping) else None,
     ]
     for src in sources:
-        if isinstance(src, Mapping):
+        if isinstance(src, Mapping) and src:
             for k in out:
-                if src.get(k):
-                    out[k] = True
+                out[k] = bool(src.get(k))
+            return out
     return out
 
 
