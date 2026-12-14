@@ -476,25 +476,26 @@ def _run_muc_luc_recovery(
         if note_prop is not None:
             return _click_dict(note_prop, "recovery: mở Tờ dặn lấy mô tả trước khi đối chiếu ảnh kệ")
 
-    # (b) Gọi đúng 1 lần call_chat(send_image=True) với câu hỏi đóng chọn vị trí (1..6) trừ failed_slots
-    route_model = str(route.get("model") or "")
-    vis_model = route_model if route_model in ("gemini-3.5-flash-lite", "gemini-3.8-flash") else "gemini-3.5-flash-lite"
+    # (b) Gọi đúng 1 lần call_chat(send_image=True) bằng gemini-3.8-flash soi từng ô 1..6 rồi chốt pos (trừ failed_slots)
     excluded_str = ", ".join(str(x) for x in sorted(failed_slots)) or "(không có)"
     sys_prompt = (
-        "Bạn là chuyên gia thị giác đối chiếu bìa sách trên kệ 6 vị trí (đánh số 1 đến 6 theo nhãn hiển thị trên trang). "
-        'Chỉ trả về ĐÚNG MỘT JSON object duy nhất dạng {"pos": <số nguyên 1..6>, "reason": "<ngắn gọn>"}, không kèm văn bản ngoài JSON.'
+        "Bạn là chuyên gia thị giác đối chiếu chính xác 6 bìa sách trên kệ ảnh (mỗi ô có nhãn vị trí 1 đến 6 trên trang). "
+        "Hãy soi kỹ từng chi tiết trực quan (màu bìa, hoa văn, biểu tượng, viền, dây đánh dấu, kiểu chữ/gáy sách) của từng ô 1..6 "
+        'rồi đối chiếu với Tờ dặn trước khi chốt đáp án. Chỉ trả về ĐÚNG MỘT JSON object duy nhất: '
+        '{"analysis": "<mô tả ngắn từng vị trí 1..6>", "pos": <số nguyên 1..6>}, không kèm văn bản ngoài JSON.'
     )
     user_prompt = (
         f"Dựa vào ảnh kệ 6 ấn bản và mô tả trên Tờ dặn:\n{note_text or '(xem trong ảnh)'}\n\n"
         f"Vị trí đã thử nhưng SAI (tuyệt đối KHÔNG chọn lại): [{excluded_str}].\n"
-        'Vị trí nào (1–6, khác vị trí đã sai) khớp nhất với mô tả? Trả JSON {"pos": n, "reason": "..."}.'
+        'Hãy phân tích nhanh từng vị trí 1–6 (trừ vị trí đã sai) rồi chọn ĐÚNG 1 vị trí khớp nhất mọi chi tiết. '
+        'Trả JSON {"analysis": "...", "pos": n}.'
     )
     resp = llm_tools["call_chat"](
         system_prompt=sys_prompt,
         user_text=user_prompt,
-        model=vis_model,
-        reasoning_effort="low",
-        max_output_tokens=1000,
+        model="gemini-3.8-flash",
+        reasoning_effort="medium",
+        max_output_tokens=1500,
         temperature=0.0,
         send_image=True,
     )
