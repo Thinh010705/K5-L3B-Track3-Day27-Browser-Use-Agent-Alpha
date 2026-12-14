@@ -28,7 +28,7 @@
 3. **Đọc mã tem:** Theo `vision_shelf_result: SLOT_k`, bấm chọn/rút đúng sách vị trí `k` để đọc 2 chữ số mã tem `LC-xx`.
 4. **Mở hộp khóa đồng:**
    - Mở `Hộp khóa đồng` TRƯỚC; **chỉ gọi `{"type": "set_lock_wheels", "code": "<shelf_digit><2 số tem>"}` SAU KHI đã mở `Hộp khóa đồng` và thấy nút `"Bánh số 1: tăng"`**.
-   - Nếu mở khóa sai lần 1: đóng `Hộp khóa đồng`, kiểm tra lại `Ngăn thẻ` (`shelf_digit`), mở xem cận cảnh các sách khác trên kệ đối chiếu với `Tờ dặn` rồi mới mở `Hộp khóa đồng` thử lần 2.
+   - **Sau 1 lần mở sai:** không mở lần lượt từng sách; đóng cận cảnh, so 6 bìa trên ảnh kệ với Tờ dặn, chọn một vị trí khác vị trí đã sai, rồi thử đúng 1 lần nữa.
    - **TUYỆT ĐỐI KHÔNG thử mở khóa lần thứ 3** (từ lần 3 bị phạt −1 và mất thưởng +5).
 
 ## [CONTEXT: khi_ap]

@@ -35,9 +35,14 @@ _UNLOCK_BTN_RE = re.compile(r"mở\s*chốt", re.IGNORECASE)
 _LOCK_PROP_RE = re.compile(r"hộp\s*kh[oó]a\s*đồng|hộp\s*kho[aá]\s*đồng", re.IGNORECASE)
 _LAMP_PROP_RE = re.compile(r"^đèn|đèn\s", re.IGNORECASE)
 _CARD_DRAWER_PROP_RE = re.compile(r"ngăn thẻ", re.IGNORECASE)
+_NOTE_PROP_RE = re.compile(r"tờ dặn", re.IGNORECASE)
 _PULL_DRAWER_BTN_RE = re.compile(r"kéo ngăn thẻ", re.IGNORECASE)
+_CLOSE_BTN_RE = re.compile(r"^cất lại:\s*", re.IGNORECASE)
+_SLOT_BTN_RE = re.compile(r"(?:vật phẩm|ấn bản)\s+vị trí\s+([1-6])\b|vị trí\s+([1-6])$", re.IGNORECASE)
 _STAMP_FULL_RE = re.compile(r"^LC-\d{2}$")
-_SLOT_RE = re.compile(r"SLOT_(\d)")
+_STAMP_SEARCH_RE = re.compile(r"\bLC-\d{2}\b")
+_SLOT_RE = re.compile(r"SLOT_([1-6])")
+_POS_TEXT_RE = re.compile(r'"pos"\s*:\s*([1-6])|\b(?:SLOT_|vị trí\s*)([1-6])\b', re.IGNORECASE)
 
 
 def _is_valid_action(parsed: Any) -> bool:
@@ -63,6 +68,26 @@ def _get_harness_state(memory: Any) -> dict[str, Any] | None:
         hs = {}
         memory["_harness"] = hs
     return hs
+
+
+def _cur_rooms_count(memory: Any) -> int:
+    if not isinstance(memory, Mapping):
+        return 0
+    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+    return len(prog.get("rooms_completed") or [])
+
+
+def _has_verified_stamp(memory: Any) -> bool:
+    if not isinstance(memory, Mapping):
+        return False
+    vf = memory.get("verified_facts")
+    if isinstance(vf, Mapping):
+        entry = vf.get("selected_stamp")
+        if isinstance(entry, Mapping):
+            st = str(entry.get("status") or "").strip().casefold()
+            val = str(entry.get("value") or "").strip()
+            return bool(val) and st in _ACTIVE_STATUSES
+    return False
 
 
 def _click_dict(btn: Mapping[str, Any], reason: str) -> dict[str, Any]:
@@ -116,6 +141,33 @@ def _find_lamp_prop(snapshot: Snapshot) -> Mapping[str, Any] | None:
     return _find_button(snapshot, _LAMP_PROP_RE, region="Căn phòng")
 
 
+def _find_close_button(snapshot: Snapshot) -> Mapping[str, Any] | None:
+    return _find_button(snapshot, _CLOSE_BTN_RE)
+
+
+def _find_slot_button(snapshot: Snapshot, pos: int) -> Mapping[str, Any] | None:
+    pat = re.compile(rf"(?:vật phẩm|ấn bản)\s+vị trí\s+{pos}\b|vị trí\s+{pos}$", re.IGNORECASE)
+    return _find_button(snapshot, pat)
+
+
+def _is_muc_luc_room(snapshot: Snapshot) -> bool:
+    """Nhận diện đang ở Phòng Mục Lục thuần theo WAI-ARIA (không dùng screen_index)."""
+    if _has_wheel_buttons(snapshot) or _count_shelf_images(snapshot) >= 4:
+        return True
+    if _find_lock_prop(snapshot) or _find_lamp_prop(snapshot):
+        return True
+    if _find_button(snapshot, _CARD_DRAWER_PROP_RE, region="Căn phòng"):
+        return True
+    if _find_button(snapshot, _NOTE_PROP_RE, region="Căn phòng"):
+        return True
+    close_btn = _find_close_button(snapshot)
+    if close_btn is not None:
+        nm = str(close_btn.get("name") or "").lower()
+        if any(k in nm for k in ("hộp khóa", "hộp khoá", "ngăn thẻ", "tờ dặn", "cận cảnh ấn bản")):
+            return True
+    return False
+
+
 def _get_shelf_digit(memory: Any) -> str:
     if not isinstance(memory, Mapping):
         return ""
@@ -135,8 +187,7 @@ def _current_room_stamps(memory: Any) -> list[str]:
     """Lấy danh sách mã tem `LC-xx` ứng viên đã đọc được trong phòng hiện tại."""
     if not isinstance(memory, Mapping):
         return []
-    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
-    cur_rooms = len(prog.get("rooms_completed") or [])
+    cur_rooms = _cur_rooms_count(memory)
     stamps: list[str] = []
 
     hs = memory.get("_harness")
@@ -163,8 +214,7 @@ def _get_vision_pick(memory: Any, ctx: Mapping[str, Any]) -> int | None:
     if isinstance(memory, Mapping):
         hs = memory.get("_harness")
         if isinstance(hs, Mapping) and hs.get("vision_pick") is not None:
-            raw = str(hs.get("vision_pick"))
-            m = re.search(r"(\d)", raw)
+            m = re.search(r"([1-6])", str(hs.get("vision_pick")))
             if m:
                 return int(m.group(1))
     prompt = str(ctx.get("compressed_prompt") or "")
@@ -174,23 +224,126 @@ def _get_vision_pick(memory: Any, ctx: Mapping[str, Any]) -> int | None:
     return None
 
 
+def _analyze_lock_history(memory: Any, ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """Dựng vị trí 3 bánh hiện tại + số lần mở chốt thất bại + mã/tem/vị trí đã thử sai từ `tried_actions_log`."""
+    wheels = {1: 0, 2: 0, 3: 0}
+    failed_codes: list[str] = []
+    failed_stamps: list[str] = []
+    failed_slots: list[int] = []
+    seen_slots: list[int] = []
+    unlock_fails = 0
+
+    if isinstance(memory, Mapping):
+        prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
+        tried_log = memory.get("tried_actions_log") or prog.get("tried_actions_log") or []
+        for entry in tried_log:
+            if not isinstance(entry, Mapping) or not entry.get("ok"):
+                continue
+            name = str(entry.get("name") or "")
+            m_w = _WHEEL_ACTION_RE.search(name)
+            if m_w:
+                idx = int(m_w.group(1))
+                delta = 1 if m_w.group(2).lower() == "tăng" else -1
+                wheels[idx] = (wheels[idx] + delta) % 10
+                continue
+            m_slot = _SLOT_BTN_RE.search(name)
+            if m_slot:
+                pos = int(m_slot.group(1) or m_slot.group(2))
+                if pos not in seen_slots:
+                    seen_slots.append(pos)
+                continue
+            if _UNLOCK_BTN_RE.search(name):
+                unlock_fails += 1
+                code = f"{wheels[1]}{wheels[2]}{wheels[3]}"
+                stamp = f"LC-{wheels[2]}{wheels[3]}"
+                if code not in failed_codes:
+                    failed_codes.append(code)
+                if stamp not in failed_stamps:
+                    failed_stamps.append(stamp)
+                for p in seen_slots:
+                    if p not in failed_slots:
+                        failed_slots.append(p)
+
+    # Bổ sung từ memory["_harness"] nếu có (và đồng bộ lại theo phòng hiện tại)
+    cur_rooms = _cur_rooms_count(memory)
+    hs = _get_harness_state(memory)
+    if hs is not None:
+        if hs.get("failed_rooms_done") != cur_rooms:
+            hs["failed_rooms_done"] = cur_rooms
+            hs["failed_stamps"] = []
+            hs["failed_codes"] = []
+            hs.pop("recovery", None)
+        for st in hs.get("failed_stamps") or []:
+            if isinstance(st, str) and st and st not in failed_stamps:
+                failed_stamps.append(st)
+        for cd in hs.get("failed_codes") or []:
+            if isinstance(cd, str) and cd and cd not in failed_codes:
+                failed_codes.append(cd)
+        hs["failed_stamps"] = list(failed_stamps)
+        hs["failed_codes"] = list(failed_codes)
+        rec = hs.get("recovery")
+        if isinstance(rec, Mapping):
+            for p in rec.get("extra_failed_slots") or []:
+                if isinstance(p, int) and p not in failed_slots:
+                    failed_slots.append(p)
+
+    if unlock_fails >= 1:
+        vp = _get_vision_pick(memory, ctx)
+        if vp is not None and vp not in failed_slots:
+            failed_slots.append(vp)
+
+    return {
+        "wheels": wheels,
+        "unlock_fails": unlock_fails,
+        "failed_codes": failed_codes,
+        "failed_stamps": failed_stamps,
+        "failed_slots": failed_slots,
+    }
+
+
 def _reconstruct_wheels(memory: Any) -> dict[int, int]:
     """Dựng lại vị trí 3 bánh số từ `tried_actions_log` (chỉ đếm các cú `ok=True`)."""
-    wheels = {1: 0, 2: 0, 3: 0}
-    if not isinstance(memory, Mapping):
-        return wheels
-    prog = memory.get("progress_log") if isinstance(memory.get("progress_log"), Mapping) else {}
-    tried_log = memory.get("tried_actions_log") or prog.get("tried_actions_log") or []
-    for entry in tried_log:
-        if not isinstance(entry, Mapping) or not entry.get("ok"):
-            continue
-        m = _WHEEL_ACTION_RE.search(str(entry.get("name") or ""))
-        if not m:
-            continue
-        idx = int(m.group(1))
-        delta = 1 if m.group(2).lower() == "tăng" else -1
-        wheels[idx] = (wheels[idx] + delta) % 10
-    return wheels
+    return _analyze_lock_history(memory, {})["wheels"]
+
+
+def _get_librarian_note(memory: Any, ctx: Mapping[str, Any]) -> str:
+    """Lấy nội dung Tờ dặn từ `memory['_harness']['notes']` hoặc `<room_context>`."""
+    if isinstance(memory, Mapping):
+        hs = memory.get("_harness")
+        notes = hs.get("notes") if isinstance(hs, Mapping) else None
+        if isinstance(notes, Mapping):
+            for k, v in notes.items():
+                if any(tok in str(k).lower() for tok in ("tờ dặn", "thủ thư")):
+                    return str(v).strip()
+            for v in notes.values():
+                low = str(v).lower()
+                if any(tok in low for tok in ("lấy giúp", "nhờ bạn", "rút giúp", "tìm giúp")):
+                    return str(v).strip()
+    prompt = str(ctx.get("compressed_prompt") or "")
+    m = re.search(r"-\s*\[[^\]]*Tờ dặn[^\]]*\]:\s*(.+?)(?=\n-\s*\[|\n\n|\Z)", prompt, re.IGNORECASE | re.DOTALL)
+    if m:
+        return m.group(1).strip()[:500]
+    return ""
+
+
+def _parse_pos_response(resp: Any, failed_slots: list[int]) -> int | None:
+    if not isinstance(resp, Mapping):
+        return None
+    parsed = resp.get("parsed")
+    if isinstance(parsed, Mapping) and parsed.get("pos") is not None:
+        try:
+            pos = int(parsed["pos"])
+            if 1 <= pos <= 6 and pos not in failed_slots:
+                return pos
+        except (TypeError, ValueError):
+            pass
+    raw_txt = str(resp.get("text") or "")
+    m = _POS_TEXT_RE.search(raw_txt)
+    if m:
+        pos = int(m.group(1) or m.group(2))
+        if 1 <= pos <= 6 and pos not in failed_slots:
+            return pos
+    return None
 
 
 def _next_wheel_or_unlock_action(
@@ -226,6 +379,144 @@ def _next_wheel_or_unlock_action(
     if unlock_btn is not None:
         return _click_dict(unlock_btn, f"3 bánh số đã ở {target_code} → bấm mở chốt khóa đồng")
     return None
+
+
+def _run_muc_luc_recovery(
+    snapshot: Snapshot,
+    route: Mapping[str, Any],
+    ctx: Mapping[str, Any],
+    memory: Any,
+    llm_tools: Mapping[str, Callable[..., Any]],
+    hist: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Quy trình sửa lỗi cố định sau đúng 1 lần mở khóa sai (đóng cận cảnh → 1 call Vision → đọc tem → xoay ngắn nhất → Mở chốt lần 2)."""
+    hs = _get_harness_state(memory)
+    if hs is None:
+        return None
+
+    cur_rooms = _cur_rooms_count(memory)
+    rec = hs.get("recovery")
+    if not isinstance(rec, dict) or rec.get("rooms_done") != cur_rooms:
+        rec = {"rooms_done": cur_rooms, "new_pos": None, "new_stamp": "", "extra_failed_slots": []}
+        hs["recovery"] = rec
+
+    failed_stamps = set(hist["failed_stamps"])
+    failed_codes = set(hist["failed_codes"])
+    failed_slots = list(hist["failed_slots"])
+    for p in rec.get("extra_failed_slots") or []:
+        if p not in failed_slots:
+            failed_slots.append(p)
+
+    close_btn = _find_close_button(snapshot)
+    shelf_digit = _get_shelf_digit(memory)
+
+    # Kiểm tra nếu đang mở cận cảnh sách và thấy mã tem mới (khác failed_stamps)
+    if rec.get("new_pos") and not rec.get("new_stamp") and close_btn is not None:
+        close_nm = str(close_btn.get("name") or "").lower()
+        if "hộp khóa" not in close_nm and "hộp khoá" not in close_nm:
+            m_st = _STAMP_SEARCH_RE.search(str(snapshot.get("text") or ""))
+            if m_st:
+                found_st = m_st.group(0)
+                if found_st not in failed_stamps:
+                    rec["new_stamp"] = found_st
+                else:
+                    # Cuốn này trùng tem đã thử sai -> loại vị trí này và chọn lại
+                    bad_p = int(rec["new_pos"])
+                    if bad_p not in rec["extra_failed_slots"]:
+                        rec["extra_failed_slots"].append(bad_p)
+                    rec["new_pos"] = None
+                    return _click_dict(close_btn, f"sách vị trí {bad_p} trùng tem đã sai ({found_st}) → đóng cận cảnh")
+
+    # (c-2) Đã có tem mới -> đóng cận cảnh -> mở Hộp khóa -> xoay đường ngắn nhất -> Mở chốt lần 2 ($0 LLM)
+    if rec.get("new_stamp"):
+        if not shelf_digit:
+            if close_btn is not None:
+                return _click_dict(close_btn, "recovery: đóng cận cảnh để mở Ngăn thẻ đọc shelf_digit")
+            drawer = _find_button(snapshot, _CARD_DRAWER_PROP_RE, region="Căn phòng")
+            if drawer is not None:
+                return _click_dict(drawer, "recovery: mở Ngăn thẻ đọc shelf_digit")
+            return None
+
+        target_code = shelf_digit + str(rec["new_stamp"])[-2:]
+        if target_code in failed_codes:
+            rec["new_stamp"] = ""
+            rec["new_pos"] = None
+        else:
+            if _has_wheel_buttons(snapshot):
+                hs["wheel_target"] = target_code
+                return _next_wheel_or_unlock_action(snapshot, memory, target_code)
+            if close_btn is not None:
+                return _click_dict(close_btn, "recovery: đóng cận cảnh sách để mở Hộp khóa đồng")
+            lock_prop = _find_lock_prop(snapshot)
+            if lock_prop is not None:
+                return _click_dict(lock_prop, f"recovery: mở Hộp khóa đồng để nhập mã mới {target_code}")
+            return None
+
+    # (c-1) Đã chọn vị trí mới `new_pos` nhưng chưa mở sách -> đóng cận cảnh nếu có, rồi bấm chọn sách vị trí `new_pos`
+    if rec.get("new_pos"):
+        if close_btn is not None:
+            return _click_dict(close_btn, f"recovery: đóng cận cảnh trước khi mở sách vị trí {rec['new_pos']}")
+        slot_btn = _find_slot_button(snapshot, int(rec["new_pos"]))
+        if slot_btn is not None:
+            return _click_dict(slot_btn, f"recovery: bấm chọn vật phẩm vị trí {rec['new_pos']} để đọc mã tem")
+        return None
+
+    # (a) Chưa chọn vị trí mới: bắt buộc đóng hết cận cảnh & bật đèn để kệ 6 ảnh hiện đầy đủ
+    if close_btn is not None:
+        return _click_dict(close_btn, "recovery: đóng cận cảnh để chụp ảnh đầy đủ kệ 6 ấn bản")
+    if _count_shelf_images(snapshot) < 4:
+        lamp = _find_lamp_prop(snapshot)
+        if lamp is not None:
+            return _click_dict(lamp, "recovery: bật Đèn để hiện kệ 6 ảnh")
+        return None
+
+    note_text = _get_librarian_note(memory, ctx)
+    if not note_text:
+        note_prop = _find_button(snapshot, _NOTE_PROP_RE, region="Căn phòng")
+        if note_prop is not None:
+            return _click_dict(note_prop, "recovery: mở Tờ dặn lấy mô tả trước khi đối chiếu ảnh kệ")
+
+    # (b) Gọi đúng 1 lần call_chat(send_image=True) với câu hỏi đóng chọn vị trí (1..6) trừ failed_slots
+    route_model = str(route.get("model") or "")
+    vis_model = route_model if route_model in ("gemini-3.5-flash-lite", "gemini-3.8-flash") else "gemini-3.5-flash-lite"
+    excluded_str = ", ".join(str(x) for x in sorted(failed_slots)) or "(không có)"
+    sys_prompt = (
+        "Bạn là chuyên gia thị giác đối chiếu bìa sách trên kệ 6 vị trí (đánh số 1 đến 6 theo nhãn hiển thị trên trang). "
+        'Chỉ trả về ĐÚNG MỘT JSON object duy nhất dạng {"pos": <số nguyên 1..6>, "reason": "<ngắn gọn>"}, không kèm văn bản ngoài JSON.'
+    )
+    user_prompt = (
+        f"Dựa vào ảnh kệ 6 ấn bản và mô tả trên Tờ dặn:\n{note_text or '(xem trong ảnh)'}\n\n"
+        f"Vị trí đã thử nhưng SAI (tuyệt đối KHÔNG chọn lại): [{excluded_str}].\n"
+        'Vị trí nào (1–6, khác vị trí đã sai) khớp nhất với mô tả? Trả JSON {"pos": n, "reason": "..."}.'
+    )
+    resp = llm_tools["call_chat"](
+        system_prompt=sys_prompt,
+        user_text=user_prompt,
+        model=vis_model,
+        reasoning_effort="low",
+        max_output_tokens=1000,
+        temperature=0.0,
+        send_image=True,
+    )
+    pos = _parse_pos_response(resp, failed_slots)
+    if pos is None:
+        resp2 = llm_tools["call_chat"](
+            system_prompt=sys_prompt,
+            user_text=user_prompt + '\nLƯU Ý: Chỉ trả đúng JSON {"pos": n} với n là số từ 1 đến 6 khác vị trí đã sai.',
+            model="gemini-3.8-flash",
+            reasoning_effort="none",
+            max_output_tokens=1000,
+            temperature=0.0,
+            send_image=True,
+        )
+        pos = _parse_pos_response(resp2, failed_slots)
+
+    if pos is not None:
+        rec["new_pos"] = pos
+        slot_btn = _find_slot_button(snapshot, pos)
+        if slot_btn is not None:
+            return _click_dict(slot_btn, f"recovery vision chọn vị trí {pos} (loại trừ {excluded_str}) → bấm xem sách")
+    return {"type": "wait", "reason": "recovery vision chưa tách được vị trí hợp lệ — thử lại bước sau"}
 
 
 def _guard_visual_triage(snapshot: Snapshot, action: dict[str, Any]) -> dict[str, Any]:
@@ -267,16 +558,13 @@ def _redirect_missing_muc_luc_step(
             if route.get("use_visual_decision") and _count_shelf_images(snapshot) >= 4:
                 return {"type": "visual_triage_shelf", "reason": "chưa có kết quả thị giác kệ ảnh để chọn sách đọc mã tem"}
         else:
-            slot_btn = _find_button(
-                snapshot,
-                re.compile(rf"(?:vật phẩm|ấn bản)\s+vị trí\s+{pick}\b|vị trí\s+{pick}$", re.IGNORECASE),
-            )
+            slot_btn = _find_slot_button(snapshot, pick)
             if slot_btn is not None:
                 return _click_dict(slot_btn, f"đã có SLOT_{pick} nhưng chưa đọc mã tem → mở sách vị trí {pick}")
 
     return {
         "type": "wait",
-        "reason": f"từ chối xoay mã {code!r}: chưa khớp shelf_digit ({shelf_digit or '?'}) + mã tem ({','.join(stamps) or 'chưa có'})",
+        "reason": f"từ chối xoay mã {code!r}: chưa khớp shelf_digit ({shelf_digit or '?'}) + mã tem hợp lệ ({','.join(stamps) or 'chưa có'})",
     }
 
 
@@ -287,24 +575,33 @@ def _intercept_set_lock_wheels(
     memory: Any,
     parsed: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Chỉ xoay bánh số khi đã có đủ `shelf_digit` + `LC-xx` cùng phòng và `code` khớp cả hai."""
+    """Chỉ xoay bánh số khi đã có đủ `shelf_digit` + `LC-xx` chưa thử sai và `code` khớp cả hai."""
     code = re.sub(r"\D", "", str(parsed.get("code") or ""))
+    hist = _analyze_lock_history(memory, ctx)
+    failed_codes = set(hist["failed_codes"])
+    failed_stamps = set(hist["failed_stamps"])
+
+    if hist["unlock_fails"] >= 2:
+        return {"type": "done", "reason": "đã mở khóa sai 2 lần — dừng để tránh phạt -1 ở lần thứ 3"}
+
     shelf_digit = _get_shelf_digit(memory)
-    stamps = _current_room_stamps(memory)
-    stamp_suffixes = {s[-2:] for s in stamps}
+    all_stamps = _current_room_stamps(memory)
+    valid_stamps = [s for s in all_stamps if s not in failed_stamps]
+    valid_suffixes = {s[-2:] for s in valid_stamps}
 
     hs = _get_harness_state(memory)
     is_verified_combo = (
         len(code) == 3
+        and code not in failed_codes
         and bool(shelf_digit)
-        and bool(stamp_suffixes)
+        and bool(valid_suffixes)
         and code[0] == shelf_digit
-        and code[1:] in stamp_suffixes
+        and code[1:] in valid_suffixes
     )
     if not is_verified_combo:
         if hs is not None:
             hs.pop("wheel_target", None)
-        return _redirect_missing_muc_luc_step(snapshot, route, ctx, memory, shelf_digit, stamps, code)
+        return _redirect_missing_muc_luc_step(snapshot, route, ctx, memory, shelf_digit, valid_stamps, code)
 
     if _has_wheel_buttons(snapshot):
         if hs is not None:
@@ -339,7 +636,7 @@ def run_agent_step(
     ctx: StepContext,
     llm_tools: Mapping[str, Callable[..., Any]],
 ) -> dict[str, Any] | None:
-    """Thực thi vòng suy luận 1 bước: xoay bánh số ngắn nhất ($0) + gọi LLM (D7: JSON lỗi/cắt cụt → retry)."""
+    """Thực thi vòng suy luận 1 bước: xoay bánh số ngắn nhất ($0) + recovery sau 1 lần mở sai + gọi LLM."""
     memory = ctx.get("memory")
     hs = _get_harness_state(memory)
 
@@ -350,6 +647,19 @@ def run_agent_step(
             if wheel_act is not None:
                 return wheel_act
         hs.pop("wheel_target", None)
+
+    # 0.5. Tại Phòng Mục Lục (khi chưa mở khóa): xử lý sau 1 lần mở sai (recovery cố định) hoặc >= 2 lần (dừng)
+    if _is_muc_luc_room(snapshot) and not _has_verified_stamp(memory):
+        hist = _analyze_lock_history(memory, ctx)
+        if hist["unlock_fails"] >= 2:
+            if hs is not None:
+                hs.pop("wheel_target", None)
+                hs.pop("recovery", None)
+            return {"type": "done", "reason": "đã mở khóa sai 2 lần — dừng để tránh phạt -1 ở lần thứ 3"}
+        if hist["unlock_fails"] == 1:
+            rec_act = _run_muc_luc_recovery(snapshot, route, ctx, memory, llm_tools, hist)
+            if rec_act is not None:
+                return rec_act
 
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
