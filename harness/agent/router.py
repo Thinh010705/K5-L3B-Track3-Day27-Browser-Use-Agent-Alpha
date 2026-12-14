@@ -66,12 +66,20 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         )
 
     # Ưu tiên 2 — Thất bại liên tiếp, model yếu xin nâng bậc, hoặc lặp lại đúng 1 thao tác (dấu hiệu đi vòng).
-    repeats = _tail_repeats(room_log)
+    repeats = _loop_count(room_log)
     if failures >= ESCALATE_AFTER_FAILURES or upgrade_requested or repeats >= LOOP_REPEATS:
         return _route(
             STRONG_MODEL, "low", context_id,
             subgoal="gỡ tình huống kẹt: đổi cách làm, không lặp lại thao tác vừa thử",
             reason=f"consecutive_failures={failures}, weak_requested_upgrade={upgrade_requested}, lặp={repeats}",
+        )
+
+    # Ưu tiên 2b — Khí Áp: phòng ngắn nhưng phải suy luận quy chế → giữ 1 model cho cả phòng (không đổi qua lại gây ping-pong).
+    if context_id == "khi_ap":
+        return _route(
+            BALANCED_MODEL, "low", context_id,
+            subgoal="đọc Hồ sơ và Bảng quy chế rồi mới chọn bao gói, ngăn tủ",
+            reason="khu vực quy chế bảo quản: dùng ổn định 1 model cho cả phòng",
         )
 
     # Ưu tiên 3 — Bước nhạy cảm: có cảnh báo, ô OTP, biểu mẫu thanh toán, hoặc đang đọc quy chế / hồ sơ.
@@ -93,7 +101,8 @@ BALANCED_MODEL = "gemini-3.5-flash-lite"
 STRONG_MODEL = "gemini-3.8-flash"
 VISUAL_MIN_IMAGES = 4
 ESCALATE_AFTER_FAILURES = 2
-MAX_OUTPUT_TOKENS = 500
+# Token suy nghĩ tính chung vào trần đầu ra → trần thấp làm JSON bị cắt cụt khi reasoning bật.
+MAX_OUTPUT_TOKENS = {"none": 500, "low": 1500, "medium": 1500, "high": 3000}
 TEMPERATURE = 0.0
 
 # Nhận diện khu vực theo tên đồ vật (nút trong vùng "Căn phòng"); tên khối khớp `## [CONTEXT: ...]` trong SKILL.md.
@@ -107,6 +116,7 @@ RISKY_NAME = re.compile(r"thanh toan|xac nhan|bien lai|quy che|ho so")
 UNLOCK_NAME = re.compile(r"\bmo (?:chot|khoa)\b")   # nút mở chốt ổ khóa (không phải nút trong vùng "Kích hoạt mở khóa")
 WHEEL_NAME = re.compile(r"\bbanh so\b")             # cú xoay bánh số: lặp lại là bình thường, không tính là đi vòng
 LOOP_REPEATS = 3
+LOOP_WINDOW = 8
 # Mã phòng mà runtime ghi vào nhật ký hành động, theo khối SKILL.md tương ứng
 ROOM_CODE = {"tien_sanh": "m0", "muc_luc": "m1", "khi_ap": "m2", "thu_ngan": "m3"}
 
@@ -133,20 +143,21 @@ def _current_room_log(ctx: Any, room_code: str | None) -> list[dict[str, Any]]:
     return tail
 
 
-def _tail_repeats(room_log: list[dict[str, Any]]) -> int:
-    """Số lần liên tiếp ở cuối nhật ký mà Agent thử lại CÙNG một thao tác (bỏ qua cú xoay bánh số)."""
-    if not room_log:
+def _loop_count(room_log: list[dict[str, Any]]) -> int:
+    """Số lần thao tác gần nhất xuất hiện trong LOOP_WINDOW bước cuối của phòng (bắt cả lặp xen kẽ A,B,A,B).
+
+    Bỏ qua cú xoay bánh số và nút "Cất lại" (đóng cận cảnh lặp lại là bình thường).
+    """
+    def countable(e: dict[str, Any]) -> bool:
+        name = _fold(e.get("name"))
+        return not WHEEL_NAME.search(name) and not name.startswith("cat lai")
+
+    window = [e for e in room_log[-LOOP_WINDOW:] if countable(e)]
+    if not window:
         return 0
-    last = room_log[-1]
-    if WHEEL_NAME.search(_fold(last.get("name"))):
-        return 0
+    last = window[-1]
     key = (last.get("action_type"), last.get("fingerprint"))
-    count = 0
-    for e in reversed(room_log):
-        if (e.get("action_type"), e.get("fingerprint")) != key:
-            break
-        count += 1
-    return count
+    return sum(1 for e in window if (e.get("action_type"), e.get("fingerprint")) == key)
 
 
 def _fold(text: Any) -> str:
@@ -193,7 +204,7 @@ def _route(
     return {
         "model": model,
         "reasoning_effort": effort,
-        "max_output_tokens": MAX_OUTPUT_TOKENS,
+        "max_output_tokens": MAX_OUTPUT_TOKENS.get(effort, 1500),
         "temperature": TEMPERATURE,
         "send_image": send_image,
         "use_visual_decision": use_visual,
