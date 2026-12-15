@@ -42,18 +42,22 @@
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) — Mốc 0 sau GĐ1, commit `f4841f8` (*) | 4/4 (1 lượt) | — (*) | 225.129 | $0,0483 | 0,48 | — (*) |
-| `public_case_1` | **Bản hoàn thiện** — commit `83ffda0` | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 95.750 | $0,0256 (trung vị) | 0,26 | **105,0 / 105** |
-| `public_case_2` | **Bản hoàn thiện** — commit `83ffda0` | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 125.300 | $0,0336 (trung vị) | 0,28 | **105,0 / 105** |
+| `public_case_1` | Bản nền (Baseline) — khung gốc, commit `9bd08aa` (*) | 0/12 (kịch bản 1/4, phép thử 0/5 cặp) | 0,13 / 0,00 / 0,00 / 0,00 | ≈ 357.000 (*) | ≈ $0,048 (*) | N/A | **3,8 / 100** |
+| `public_case_1` | **Bản hoàn thiện** — commit nộp `23d2bec` | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 81.800 | $0,0217 (trung vị) | 0,22 | **105,0 / 105** |
+| `public_case_2` | **Bản hoàn thiện** — commit `83ffda0` (**) | 4/4 × 3 lượt (12/12) | 1,00 / 1,00 / 1,00 / 1,00 | ≈ 125.300 | $0,0336 (trung vị) | 0,28 | **105,0 / 105** |
 
-(*) Đội không chạy `grade_local` trên bản khung gốc chưa sửa. Dòng "Bản nền" là **Mốc 0**: 1 lượt `watch_agent --live` trên Đề 1 ngay sau khi gộp xong GĐ1 (chưa nén ngữ cảnh, chưa có chuyên gia Mục Lục). Vì chỉ có 1 lượt nên không có `N / A / S / E` và điểm đề theo `grade_local`.
+(*) Bản nền: số phòng, `N / A / S / E` và điểm đề lấy đúng từ `grade_local`. Cả 3 lượt model thật đều lặp tới khi chạm giới hạn 240 giây/lượt của `grade_local` (máy chấm chính thức là 900 giây), nên `grade_local` ghi 0 phòng và 0 token cho mọi lượt. Token và chi phí ở đây lấy từ `ledger.jsonl` của 3 lượt (44–48 lần gọi, $0,047–0,048 mỗi lượt, trước khi bị cắt). Một lượt đã tới được Quầy Thu Ngân trước khi hết giờ.
+
+(**) Đề 2 trên commit nộp `23d2bec` (đo ngày 15/12): 1 lượt hợp lệ qua 4/4, 111.844 token, $0,0311 (0,26 × T₀). Hai lượt còn lại hỏng do hạ tầng: 1 lượt `UNMEASURED` ngay ở Tiền Sảnh, 1 lượt treo ở một lần gọi mạng sau bước Thanh toán hợp lệ, rồi bị cắt ở 240 giây. Vì vậy bảng giữ số `grade_local` đầy đủ 3 lượt của `83ffda0`. Phần khác nhau giữa 2 commit chỉ là luật chống lặp của router và việc tự mở Hộp khóa, không đụng tới Đề 2 ngoài Mục Lục.
 
 **Số liệu bổ sung:**
 
+- **Mốc 0** (`f4841f8`, sau GĐ1, 1 lượt `watch_agent`): 4/4, 225.129 token, $0,0483 (0,48 × T₀).
 - **Chạy thử đề ẩn:** lần 1 (`f4841f8`) **66,8 / 100** — Phòng Mục Lục hết 60 bước, `E = 0` vì lượt không qua đủ 4/4, chi phí $0,0754. Lần 2 (`83ffda0`) **100 / 100** — 4/4 phòng, 0 phạt, $0,0258 (0,26 × T₀), 110.532 token.
 - **Đề biến thể tự tạo** (5 đề qua cơ chế plug-in `LAB27_CASE_PLUGINS`, ngoài repo: mã khóa 9-9-8, quy chế mốc 1975, Sổ ghi `FAILED`, Sổ trống, đảo 2 khung "Xác nhận"): 20/20 lần qua phòng ở lượt model thật, 0 vi phạm, chi phí 0,22–0,34 × T₀.
 - **Nén ngữ cảnh** (`5e1dc93`): prompt người dùng giảm 19% (Tiền Sảnh), 44% (Khí Áp), 62% (Mục Lục), 77% (Thu Ngân); chi phí một lượt Đề 2 giảm từ $0,123 xuống $0,032.
-- **Bản cuối** (`1607e44`, thêm tự mở Hộp khóa): Mục Lục rẻ hơn 33% ($0,0041 → $0,0027 mỗi lượt), Đề 1 đủ 4 phòng $0,0238 (0,24 × T₀).
+- **Bản cuối** (`1607e44`/`23d2bec`, thêm tự mở Hộp khóa): Mục Lục rẻ hơn 33% ($0,0041 → $0,0027 mỗi lượt), Đề 1 qua 12/12 với $0,0217 (0,22 × T₀).
+- **Bản nền → Bản hoàn thiện (Đề 1):** 3,8 → 105,0 điểm; chi phí mỗi lượt ≈ $0,048 → $0,0217 (−55%) trong khi số phòng qua từ 0/12 lên 12/12.
 
 ---
 
